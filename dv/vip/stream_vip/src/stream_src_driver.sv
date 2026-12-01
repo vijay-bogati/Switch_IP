@@ -60,11 +60,12 @@ class stream_src_driver extends uvm_driver #(stream_tx);
     // drive the next header now (overrides the valid<=0 scheduled below).
     if ($time != last_hs_time) @(vif.src_cb);
     for (int unsigned i = 0; i <= tx.num_beats; i++) begin
-      if (tx.gap[i] != 0) begin
+      // valid gap: gap_pct % of beats wait 1-3 idle cycles first
+      if ($urandom_range(99) < tx.gap_pct) begin
         vif.src_cb.valid_drv <= 1'b0;
         vif.src_cb.data_drv  <= $urandom;     // don't care while !valid
         vif.src_cb.last_drv  <= $urandom;
-        repeat (tx.gap[i]) @(vif.src_cb);
+        repeat ($urandom_range(1, 3)) @(vif.src_cb);
       end
       vif.src_cb.valid_drv <= 1'b1;
       vif.src_cb.data_drv  <= tx.beat(i);

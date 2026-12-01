@@ -93,6 +93,8 @@ module hdl_top;
     .src2_ready (src2_ready),
     .src1_valid (src1_valid),
     .src2_valid (src2_valid),
+    .src1_last  (src1_last),
+    .src2_last  (src2_last),
     .error      (error),
     .p1_valid   (p1_valid),
     .p1_dest    (p1_dest),

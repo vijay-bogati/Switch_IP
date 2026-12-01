@@ -3,7 +3,7 @@
  File Name                     : stream_tx.sv
  Module/class Name             : stream_tx
  Author                        : Vijay Bogati
- Description                   : Switch packet item: header fields, payload, number of beats actually sent (for early/late last) and per-beat valid gaps
+ Description                   : Switch packet item: header fields, payload, number of beats actually sent (for early/late last) and the valid-gap rate
 ***************************************************************/
 `ifndef STREAM_TX_SV
 `define STREAM_TX_SV
@@ -22,116 +22,105 @@ typedef enum int {
   PKT_LATE_LAST     // forwarded, no last after payload_size beats
 } pkt_kind_e;
 
+// fixed hardware permission per source port {d4,d3,d2,d1}: [0] = src1, [1] = src2
+localparam bit [3:0] HW_PERM [2] = '{4'b1101, 4'b1110};
+
 class stream_tx extends uvm_sequence_item;
 
   // header beat: {src_id[31:28], dest_id[27:16], payload_size[15:8], rsvd[7:0]}
   rand bit [3:0]    src_id;
   rand bit [11:0]   dest_id;
   rand bit [7:0]    payload_size;
-  rand bit [7:0]    rsvd;
+  bit [7:0]         rsvd = 8'h00;     // reserved: always 0
 
   // payload beats actually sent; last is driven on beat num_beats
   // (0 = last on the header). num_beats != payload_size gives early/late last.
   rand int unsigned num_beats;
   rand bit [31:0]   payload[];
 
-  // idle cycles before each beat (index 0 = header)
-  rand int unsigned gap[];
-  int unsigned      gap_pct = 0;     // % of beats preceded by a gap
+  // % of beats the driver precedes with 1-3 idle (valid = 0) cycles
+  int unsigned      gap_pct = 0;
 
   // monitor-side view
   bit [31:0]        beats[$];        // all observed beats, header first
-  time              start_time;
-  time              end_time;
-
-  constraint c_rsvd      { soft rsvd == 8'h00; }
-  constraint c_beats     { soft num_beats == payload_size; num_beats <= 300; }
-  constraint c_payload   { payload.size() == num_beats; }
-  constraint c_gap_size  { gap.size() == num_beats + 1; }
-  constraint c_gap       { foreach (gap[i]) gap[i] dist {0 := (100 - gap_pct), [1:3] := gap_pct}; }
-  constraint c_order     { solve payload_size before num_beats; solve num_beats before payload; solve num_beats before gap; }
 
   //--------------------------------------------------------------
-  // Kind mode (use_kind = 1): src_id, dest_id, payload_size and
-  // num_beats are derived from 'kind' and the DUT configuration below
-  // (filled from the RAL mirror by the sequence).
+  // Kind mode (use_kind = 1): the packet is built from 'kind' and the
+  // DUT configuration below (filled from the RAL mirror by the vseq).
+  // Directed mode (use_kind = 0): the sequence sets the header fields.
   //--------------------------------------------------------------
   bit               use_kind    = 0;
   rand pkt_kind_e   kind;
-  rand int unsigned tgt;                      // destination index the dest_id decodes to
+  rand bit [1:0]    tgt;                      // destination index the dest_id decodes to
   int unsigned      port        = 1;          // arrival port id (1 = src1, 2 = src2)
-  bit [3:0]         hw_perm     = 4'b1111;    // {d4,d3,d2,d1} hardware-allowed for this port
   bit [3:0]         route_en    = 4'b1111;    // ROUTE_CFG bits for this port
   bit [11:0]        base  [4]   = '{12'h000, 12'h100, 12'h200, 12'h300};
   bit [11:0]        limit [4]   = '{12'h0FF, 12'h1FF, 12'h2FF, 12'h3FF};
   bit [7:0]         max_payload = 8'hFF;
-  int unsigned      max_size    = 255;        // cap on payload_size for forwarded kinds
-  int unsigned      good_pct    = 100;        // weight of PKT_GOOD; the rest is spread over the error kinds
-  bit [15:0]        kind_ok     = '1;         // kind_ok[k] = 0 removes kind k
 
-  //--------------------------------------------------------------
-  // Free mode (use_kind = 0): plain weighted fields
-  //--------------------------------------------------------------
-  constraint c_dest_dist { !use_kind -> dest_id dist {[12'h000:12'h3FF] :/ 85, [12'h400:12'hFFF] :/ 15}; }
-  constraint c_size_dist { !use_kind -> payload_size dist {0 :/ 2, [1:16] :/ 60, [17:64] :/ 28, [65:255] :/ 10}; }
+  //------------------------- packet shape -------------------------
+  // well formed by default: one payload beat per payload_size
+  constraint c_beats   { soft num_beats == payload_size; }
 
-  constraint c_kind {
-    use_kind -> kind_ok[kind];
-    use_kind -> kind dist {PKT_GOOD := good_pct, [PKT_SRCID_ERR:PKT_LATE_LAST] :/ (100 - good_pct)};
-    solve kind before tgt, src_id, dest_id, payload_size, num_beats;
-    solve tgt before dest_id;
-  }
+  constraint c_payload { payload.size() == num_beats; }
 
-  constraint c_tgt { tgt < 4; }
-
-  // SRCID and LEN errors are found before address decode (spec 7.1), so for
-  // those kinds the dest_id may also be anywhere, including no range at all
-  rand bit free_dest;
-  constraint c_free_dest {
-    !(use_kind && kind inside {PKT_SRCID_ERR, PKT_LEN_ZERO, PKT_LEN_OVER}) -> !free_dest;
-    free_dest dist {0 := 1, 1 := 1};
-  }
-
+  //------------------------- kind mode ----------------------------
   // src_id: correct for the port, except for a source-ID error
   constraint c_src_id {
-    use_kind -> ((kind == PKT_SRCID_ERR) ? (src_id != port) : (src_id == port));
-  }
-
-  // dest_id: inside range tgt and outside every lower-numbered range
-  // (lowest destination wins on overlap); outside all ranges when unmapped.
-  // A range with BASE > LIMIT is empty, i.e. disabled.
-  constraint c_dest_id {
-    foreach (base[i]) {
-      (use_kind && !free_dest && kind != PKT_UNMAPPED && tgt == i) -> dest_id inside {[base[i]:limit[i]]};
-      (use_kind && !free_dest && kind != PKT_UNMAPPED && i < tgt)  -> !(dest_id inside {[base[i]:limit[i]]});
-      (use_kind && kind == PKT_UNMAPPED)             -> !(dest_id inside {[base[i]:limit[i]]});
+    if (use_kind) {
+      if (kind == PKT_SRCID_ERR) src_id != port;
+      else                       src_id == port;
     }
   }
 
-  // which destination the decoded range must be, per kind
+  // dest_id: inside range tgt and outside every lower range (lowest
+  // destination wins on overlap); outside all ranges when unmapped.
+  // SRCID and LEN errors are found before decode, so dest_id stays random.
+  // A range with BASE > LIMIT is empty, i.e. disabled.
+  constraint c_dest_id {
+    if (use_kind) {
+      if (kind == PKT_UNMAPPED) {
+        foreach (base[i]) !(dest_id inside {[base[i]:limit[i]]});
+      }
+      else if (!(kind inside {PKT_SRCID_ERR, PKT_LEN_ZERO, PKT_LEN_OVER})) {
+        foreach (base[i]) {
+          (i == tgt) ->  (dest_id inside {[base[i]:limit[i]]});
+          (i <  tgt) -> !(dest_id inside {[base[i]:limit[i]]});
+        }
+      }
+    }
+  }
+
+  // which destination the decoded range must be
   constraint c_route {
-    use_kind && kind inside {PKT_GOOD, PKT_EARLY_LAST, PKT_LATE_LAST}
-                                  -> (((hw_perm >> tgt) & 1) == 1) && (((route_en >> tgt) & 1) == 1);
-    use_kind && kind == PKT_ILLEGAL  -> (((hw_perm >> tgt) & 1) == 0);
-    use_kind && kind == PKT_DISABLED -> (((hw_perm >> tgt) & 1) == 1) && (((route_en >> tgt) & 1) == 0);
+    if (use_kind) {
+      if (kind inside {PKT_GOOD, PKT_EARLY_LAST, PKT_LATE_LAST}) HW_PERM[port-1][tgt] && route_en[tgt];
+      if (kind == PKT_ILLEGAL)                                  !HW_PERM[port-1][tgt];
+      if (kind == PKT_DISABLED)                                  HW_PERM[port-1][tgt] && !route_en[tgt];
+    }
   }
 
   // payload_size: valid except for the two length errors
   constraint c_size {
-    use_kind && kind == PKT_LEN_ZERO -> payload_size == 0;
-    use_kind && kind == PKT_LEN_OVER -> payload_size > max_payload;
-    use_kind && !(kind inside {PKT_LEN_ZERO, PKT_LEN_OVER})
-                                    -> payload_size inside {[1:max_payload]} && payload_size <= max_size;
+    if (use_kind) {
+      if      (kind == PKT_LEN_ZERO) payload_size == 0;
+      else if (kind == PKT_LEN_OVER) payload_size >  max_payload;
+      else                           payload_size inside {[1:max_payload]};
+    }
   }
 
-  // framing: early / late last, short bodies for dropped packets
+  // early / late last, short body for length errors (others: c_beats)
   constraint c_framing {
-    use_kind && kind == PKT_EARLY_LAST -> num_beats < payload_size;
-    use_kind && kind == PKT_LATE_LAST  -> num_beats inside {[payload_size + 1 : payload_size + 4]};
-    use_kind && kind inside {PKT_LEN_ZERO, PKT_LEN_OVER} -> num_beats inside {[0:4]};
-    use_kind && kind inside {PKT_GOOD, PKT_SRCID_ERR, PKT_UNMAPPED, PKT_ILLEGAL, PKT_DISABLED}
-                                       -> num_beats == payload_size;
+    if (use_kind) {
+      if      (kind == PKT_EARLY_LAST) num_beats <  payload_size;
+      else if (kind == PKT_LATE_LAST)  num_beats inside {[payload_size + 1 : payload_size + 4]};
+      else if (kind inside {PKT_LEN_ZERO, PKT_LEN_OVER}) num_beats <= 4;
+    }
   }
+
+  // pick the destination first, so packets spread evenly over destinations
+  // instead of favouring the largest address range
+  constraint c_order { solve tgt before dest_id; }
 
   `uvm_object_utils_begin(stream_tx)
     `uvm_field_int      (src_id,       UVM_ALL_ON | UVM_HEX)
@@ -161,7 +150,7 @@ class stream_tx extends uvm_sequence_item;
     if (beats.size() != 0)
       return $sformatf("observed pkt hdr=0x%08h beats=%0d", beats[0], beats.size());
     return $sformatf("pkt %s src_id=%0h dest_id=0x%03h size=%0d sent_beats=%0d",
-                     use_kind ? kind.name() : "FREE", src_id, dest_id, payload_size, num_beats);
+                     use_kind ? kind.name() : "DIRECTED", src_id, dest_id, payload_size, num_beats);
   endfunction
 
 endclass : stream_tx

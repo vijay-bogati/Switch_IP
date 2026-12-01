@@ -57,13 +57,13 @@ class switch_base_vseq extends uvm_sequence;
     seq.start(p_sequencer.src_sqr[s]);
   endtask
 
-  // Configuration template for kind-mode packets on source s, taken from
-  // the RAL mirror (kept up to date by the predictor on every APB access).
+  // Kind-mode packet item for source s, configured from the RAL mirror
+  // (kept up to date by the predictor on every APB access).
   function stream_tx kind_cfg(int s);
-    stream_tx t = stream_tx::type_id::create("kind_cfg");
+    stream_tx t = stream_tx::type_id::create("tx");
     uvm_reg_data_t route = ral.route_cfg.get_mirrored_value();
+    t.use_kind    = 1;
     t.port        = s + 1;
-    t.hw_perm     = HW_PERM[s];
     t.route_en    = route[s*4 +: 4];
     t.max_payload = ral.max_payload.get_mirrored_value();
     foreach (t.base[d]) begin
@@ -77,11 +77,10 @@ class switch_base_vseq extends uvm_sequence;
   // current configuration.
   task send_kind(int s, pkt_kind_e kind, int max_size = 255, int unsigned gap_pct = 0);
     stream_pkt_seq seq = stream_pkt_seq::type_id::create($sformatf("kind_s%0d", s));
-    seq.use_kind = 1;
+    seq.tx       = kind_cfg(s);
     seq.kind     = kind;
     seq.max_size = max_size;
     seq.gap_pct  = gap_pct;
-    seq.cfg_tmpl = kind_cfg(s);
     seq.start(p_sequencer.src_sqr[s]);
   endtask
 
@@ -93,11 +92,10 @@ class switch_base_vseq extends uvm_sequence;
   task send_rand(int s, int n, int unsigned gap_pct = 10, int max_size = 32, int unsigned err_pct = 10);
     for (int i = 0; i < n; i++) begin
       stream_pkt_seq seq = stream_pkt_seq::type_id::create($sformatf("rnd_s%0d", s));
-      seq.use_kind = 1;
+      seq.tx       = kind_cfg(s);
       seq.good_pct = 100 - err_pct;
       seq.max_size = max_size;
       seq.gap_pct  = gap_pct;
-      seq.cfg_tmpl = kind_cfg(s);
       seq.start(p_sequencer.src_sqr[s]);
     end
   endtask

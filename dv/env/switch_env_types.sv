@@ -35,9 +35,6 @@ localparam int E_SRCID    = 3;
 localparam int E_LEN      = 4;
 localparam int E_OVERLAP  = 16;
 
-// fixed hardware permission {d4,d3,d2,d1}
-localparam bit [3:0] HW_PERM [2] = '{4'b1101, 4'b1110};
-
 typedef enum int {
   OUT_FWD,          // forwarded, well formed
   OUT_LEN,          // payload_size 0 or > MAX_PAYLOAD (header)

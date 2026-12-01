@@ -47,13 +47,9 @@ class stream_monitor extends uvm_monitor;
         b.stamp = $time;
         beat_ap.write(b);
 
-        if (cur == null) begin
-          cur = stream_tx::type_id::create("pkt");
-          cur.start_time = $time;
-        end
+        if (cur == null) cur = stream_tx::type_id::create("pkt");
         cur.beats.push_back(b.data);
         if (b.last) begin
-          cur.end_time = $time;
           `uvm_info(get_type_name(), $sformatf("port%0d: %s", cfg.port_id, cur.convert2string()), UVM_HIGH)
           pkt_ap.write(cur);
           cur = null;

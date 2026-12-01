@@ -96,7 +96,7 @@ Stimulus has three layers: directed packets for exact corner cases, packet kinds
 | LEN\_ZERO / LEN\_OVER | size 0 / size > MAX\_PAYLOAD; dest\_id may be any address |
 | EARLY\_LAST / LATE\_LAST | valid header; `last` 1+ beats early / 1–4 beats late |
 
-The decode constraint follows the RTL: dest\_id is inside the target range and outside every lower-numbered range, and an empty range (BASE > LIMIT) matches nothing. A kind that cannot be built in the current configuration is never chosen. `kind_ok` masks kinds out on purpose.
+The decode constraint follows the RTL: dest\_id is inside the target range and outside every lower-numbered range, and an empty range (BASE > LIMIT) matches nothing. A kind that cannot be built in the current configuration is never chosen.
 
 **Constrained random** (`switch_random_test`) runs epochs. Each epoch picks a random ROUTE\_CFG, MAX\_PAYLOAD and ERR\_MASK, and possibly moved, overlapping or disabled ranges. It then sends packets with 15% error kinds while CSR reads and W1C writes run in parallel. Throughout, `ready` probability is set per destination (5–100%) and up to 40% of beats have valid gaps. Payload data is unconstrained random.
 

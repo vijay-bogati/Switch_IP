@@ -63,11 +63,11 @@ One stream agent class serves all 6 packet ports. In the source role it drives p
 | Component | Role |
 | --- | --- |
 | `stream_if` | Nets `valid`, `ready`, `data[31:0]`, `last`. The testbench drives through `*_drv` variables, enabled only for the role it owns (`src_en` / `sink_en`), so there is never a second driver on a DUT output. Has clocking blocks for source, sink and monitor. |
-| `stream_tx` | Header fields (`src_id`, `dest_id`, `payload_size`, `rsvd`), `payload[]`, and `num_beats` (payload beats actually sent; not equal to `payload_size` gives early or late `last`). Also `gap[]` (idle cycles before each beat) and `gap_pct`. Free mode: biased toward mapped addresses and short payloads. Kind mode: a pkt\_kind\_e value (GOOD, SRCID\_ERR, UNMAPPED, ILLEGAL, DISABLED, LEN\_ZERO, LEN\_OVER, EARLY\_LAST, LATE\_LAST) constrains src\_id, dest\_id, payload\_size and num\_beats against the live configuration: port, hardware permissions, ROUTE\_CFG, destination ranges (lowest destination wins on overlap; BASE > LIMIT means an empty range) and MAX\_PAYLOAD. |
+| `stream_tx` | Header fields (`src_id`, `dest_id`, `payload_size`, `rsvd`), `payload[]`, and `num_beats` (payload beats actually sent; not equal to `payload_size` gives early or late `last`). Also `gap_pct` (% of beats the driver precedes with 1–3 idle cycles). Directed mode: header fields set by the sequence. Kind mode: a pkt\_kind\_e value (GOOD, SRCID\_ERR, UNMAPPED, ILLEGAL, DISABLED, LEN\_ZERO, LEN\_OVER, EARLY\_LAST, LATE\_LAST) constrains src\_id, dest\_id, payload\_size and num\_beats against the live configuration: port, hardware permissions (`HW_PERM`), ROUTE\_CFG, destination ranges (lowest destination wins on overlap; BASE > LIMIT means an empty range) and MAX\_PAYLOAD. |
 | `stream_src_driver` | Drives header then payload beats with gaps, and holds `data`/`last` until `ready`. Packets go back-to-back with no bubble, so full rate is reachable. A reset aborts the packet. |
 | `stream_sink_driver` | Free-running `ready`, high with probability `ready_pct` each cycle. Tests can change it at run time. |
 | `stream_monitor` | `beat_ap`: every accepted beat, with a timestamp and a first-beat flag. `pkt_ap`: every complete packet ending in `last`. Partial packets are dropped on reset. |
-| `stream_pkt_seq` | One packet. Kind mode: a given kind, or a random kind with GOOD weighted by good\_pct, built from a configuration template filled from the RAL mirror. Free mode: any header field, `num_beats` or `gap_pct` can be overridden (-1 = random). |
+| `stream_pkt_seq` | One packet. Kind mode: the vseq passes an item configured from the RAL mirror; the kind is given, or random with GOOD weighted by good\_pct; `max_size` caps the payload. Directed mode: `src_id`, `dest_id`, `payload_size` and `num_beats` are sent as given. Both modes take `gap_pct`. |
 
 The interface asserts the spec's handshake rule on every port: `valid` held, and `data`/`last` stable, until `ready`. It also checks for X on `valid`/`ready` and on `data` while `valid` is high. On the destination side, these assertions check the DUT.
 
@@ -132,7 +132,7 @@ The scoreboard samples the covergroups from its decisions, so a bin is hit only 
 | --- | --- | --- |
 | `apb_assertions` | APB bus in `hdl_top` | 10 protocol assertions, 4 covers (write, read, slave error, back-to-back) |
 | `stream_if` (×6) | Every packet port | `valid` held until `ready`; `data`/`last` stable while stalled; no X |
-| `switch_sva` | `switch_ip_top` (`bind`) | Outputs quiet in reset; at most one grant per destination; no interleaving on dest3/dest4. Covers: contention on dest3/dest4, destination and source stalls, `error` rising, asynchronous reset. |
+| `switch_sva` | `switch_ip_top` (`bind`) | Outputs quiet in reset; at most one grant per destination; no interleaving on dest3/dest4. Covers: contention on dest3/dest4, destination and source stalls, valid gaps inside a source packet, `error` rising, asynchronous reset. |
 
 ## Test plan
 

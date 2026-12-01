@@ -19,6 +19,8 @@ module switch_sva (
   input logic       src2_ready,
   input logic       src1_valid,
   input logic       src2_valid,
+  input logic       src1_last,
+  input logic       src2_last,
   input logic       error,
   input logic       p1_valid,
   input logic [3:0] p1_dest,
@@ -62,9 +64,12 @@ module switch_sva (
     SW_C_STALL:      cover property (@(posedge clk) disable iff (!rst_n) d_valid[d] && !d_ready[d]);
   end
 
-  // source stalls, error rise, asynchronous reset
+  // source stalls and valid gaps, error rise, asynchronous reset
   SW_C_SRC1_STALL: cover property (@(posedge clk) disable iff (!rst_n) src1_valid && !src1_ready);
   SW_C_SRC2_STALL: cover property (@(posedge clk) disable iff (!rst_n) src2_valid && !src2_ready);
+  // valid gap inside a packet: valid drops after a non-last beat is accepted
+  SW_C_SRC1_GAP:   cover property (@(posedge clk) disable iff (!rst_n) (src1_valid && src1_ready && !src1_last) ##1 !src1_valid);
+  SW_C_SRC2_GAP:   cover property (@(posedge clk) disable iff (!rst_n) (src2_valid && src2_ready && !src2_last) ##1 !src2_valid);
   SW_C_ERROR:      cover property (@(posedge clk) disable iff (!rst_n) $rose(error));
   SW_C_RST_ASYNC:  cover property (@(posedge clk) $fell(rst_n_pin));
 
