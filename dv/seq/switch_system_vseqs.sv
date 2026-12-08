@@ -9,8 +9,11 @@
 `define SWITCH_SYSTEM_VSEQS_SV
 
 //------------------------------------------------------------------
-// Round-robin on dest3/dest4: both sources contend, packets alternate
-// and never interleave (interleave is caught by the scoreboard)
+// Round-robin on dest3/dest4: both sources contend for the shared
+// destinations. The arbitration rule (src1 first after reset, then the
+// source that did not send the previous packet wins a contended start) is
+// checked by SW_RR_ORDER in switch_sva; no interleaving by
+// SW_NO_INTERLEAVE_* and the scoreboard's per-source data compare.
 //------------------------------------------------------------------
 class switch_arbitration_vseq extends switch_base_vseq;
   `uvm_object_utils(switch_arbitration_vseq)
@@ -21,36 +24,24 @@ class switch_arbitration_vseq extends switch_base_vseq;
     super.new(name);
   endfunction
 
-  task check_alternate(int d, int from);
-    if (sb.order[d].size() - from != 2 * n_pkts)
-      `uvm_error("ARB", $sformatf("dest%0d: %0d packets, expected %0d", d+1, sb.order[d].size() - from, 2 * n_pkts))
-    for (int i = from + 1; i < sb.order[d].size(); i++)
-      if (sb.order[d][i] == sb.order[d][i-1])
-        `uvm_error("ARB", $sformatf("dest%0d: packet %0d from src%0d twice in a row under contention",
-                                    d+1, i - from, sb.order[d][i] + 1))
-  endtask
-
   task body();
-    int from;
     enable_switch();
     // after reset src1 has priority: simultaneous single packets
-    from = sb.order[2].size();
     fork
       send(0, 12'h210, 3);
       send(1, 12'h220, 3);
     join
     wait_idle();
-    if (sb.order[2][from] != 0) `uvm_error("ARB", "src1 did not win the first arbitration after reset")
 
+    // sustained contention on each shared destination: packets alternate
     for (int d = 2; d < 4; d++) begin
-      from = sb.order[d].size();
       fork
         for (int i = 0; i < n_pkts; i++) send(0, dest_addr(d, 'h10 + i), $urandom_range(1, 12));
         for (int i = 0; i < n_pkts; i++) send(1, dest_addr(d, 'h80 + i), $urandom_range(1, 12));
       join
       wait_idle();
-      check_alternate(d, from);
     end
+    check_counters(2 + 4 * n_pkts, 0);
 
     // contention on both shared destinations at once, with back-pressure
     cfg.set_ready_pct(60);
@@ -177,21 +168,17 @@ class switch_error_pin_vseq extends switch_base_vseq;
     reg_chk(ral.err_hdr[0], {4'h9, 12'h020, 8'd3, 8'h0}, "recapture after clear");
     clear_errors();
 
-    // set-and-clear in the same cycle: sweep the relative timing
-    begin
-      int unsigned coll0 = sb.n_set_clr_collision;
-      for (int off = 0; off < 10; off++) begin
-        fork
-          begin wait_cycles(off); send(1, 12'h050, 1, 0); end   // src2 ILLEGAL, header only
-          reg_wr(ral.err_status, ebit(1, E_ILLEGAL));
-        join
-        wait_idle();
-        clear_errors();
-      end
-      if (sb.n_set_clr_collision == coll0)
-        `uvm_error("ERRPIN", "set-and-clear collision never hit by the timing sweep")
-      else
-        `uvm_info("ERRPIN", $sformatf("%0d set/clear collisions checked", sb.n_set_clr_collision - coll0), UVM_LOW)
+    // set-and-clear in the same cycle: sweep the relative timing so that
+    // one offset lands the W1C on the set cycle (set must win). The model
+    // predicts every offset; hitting the collision is closed by the
+    // cg_err_clr.cp_coll.set_wins coverage bin.
+    for (int off = 0; off < 10; off++) begin
+      fork
+        begin wait_cycles(off); send(1, 12'h050, 1, 0); end   // src2 ILLEGAL, header only
+        reg_wr(ral.err_status, ebit(1, E_ILLEGAL));
+      join
+      wait_idle();
+      clear_errors();
     end
 
     // every error bit through the pin, one at a time
@@ -279,19 +266,19 @@ class switch_switch_en_vseq extends switch_base_vseq;
     super.new(name);
   endfunction
 
+  // The reference model also flags any header accepted while SWITCH_EN = 0
+  // (SB_SWITCH_EN); the checks below observe the ports directly.
   task body();
-    int unsigned h0;
-    // switch disabled after reset: header must not be accepted
-    h0 = sb.n_hdr[0] + sb.n_hdr[1];
+    // switch disabled after reset: no source beat may be accepted
     fork
       begin
         send(0, 12'h030, 4);
         send(1, 12'h130, 4);
       end
       begin
-        wait_cycles(50);
-        if (sb.n_hdr[0] + sb.n_hdr[1] != h0)
-          `uvm_error("SW_EN", "header accepted while SWITCH_EN = 0")
+        int unsigned n;
+        count_src_xfers(50, n);
+        if (n != 0) `uvm_error("SW_EN", $sformatf("%0d source beat(s) accepted while SWITCH_EN = 0", n))
         enable_switch();
       end
     join
@@ -305,12 +292,14 @@ class switch_switch_en_vseq extends switch_base_vseq;
         send(0, 12'h041, 2);
       end
       begin
+        bit          done;
+        int unsigned n;
         wait_cycles(10);
         enable_switch(0);
-        h0 = sb.n_hdr[0];
-        wait_cycles(80);
-        if (sb.n_hdr[0] != h0) `uvm_error("SW_EN", "new header accepted after SWITCH_EN cleared")
-        if (sb.pending_pkts() != 0) `uvm_error("SW_EN", "in-flight packet did not complete")
+        wait_dest_last(0, 80, done);
+        if (!done) `uvm_error("SW_EN", "in-flight packet did not complete after SWITCH_EN cleared")
+        count_src_xfers(40, n);
+        if (n != 0) `uvm_error("SW_EN", $sformatf("%0d source beat(s) of a new packet accepted after SWITCH_EN cleared", n))
         enable_switch(1);
       end
     join
@@ -360,15 +349,13 @@ class switch_reset_vseq extends switch_base_vseq;
       reg_chk(ral.pkt_cnt[0],  0,     "after reset");
       reg_chk(ral.drop_cnt,    0,     "after reset");
 
-      // traffic flows again, arbiters back to src1 priority
+      // traffic flows again; arbiters back to src1 priority (SW_RR_ORDER)
       enable_switch();
       fork
         send(0, 12'h270, 3);
         send(1, 12'h271, 3);
       join
       wait_idle();
-      if (sb.order[2].size() == 0 || sb.order[2][0] != 0)
-        `uvm_error("RST", "src1 did not win the first dest3 arbitration after reset")
       check_counters(2, 0);
     end
   endtask

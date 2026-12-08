@@ -13,7 +13,6 @@ package stream_pkg;
   `include "uvm_macros.svh"
 
   `include "stream_tx.sv"
-  `include "stream_beat.sv"
   `include "stream_agent_config.sv"
   `include "stream_sequencer.sv"
   `include "stream_src_driver.sv"

@@ -20,6 +20,7 @@ class apb_master_tx extends uvm_sequence_item;
   bit [APB_DATA_WIDTH-1:0]      prdata;
   apb_resp_e                    pslverr;
   int unsigned                  wait_states;
+  time                          stamp;         // monitor: clock edge at which the access completed
 
   `uvm_object_utils_begin(apb_master_tx)
     `uvm_field_int (paddr,                 UVM_ALL_ON | UVM_HEX)

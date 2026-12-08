@@ -18,9 +18,6 @@ class switch_env_config extends uvm_object;
   bit has_scoreboard = 1;
   bit has_coverage   = 1;
 
-  // allow expected packets to remain at end of test (e.g. reset tests)
-  bit allow_leftover = 0;
-
   virtual switch_ctrl_if ctrl_vif;
 
   function new(string name = "switch_env_config");

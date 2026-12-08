@@ -45,6 +45,7 @@ class apb_master_monitor extends uvm_monitor;
           tx.prdata      = vif.mon_cb.prdata;
           tx.pslverr     = apb_resp_e'(vif.mon_cb.pslverr);
           tx.wait_states = waits;
+          tx.stamp       = $time;
           waits = 0;
           `uvm_info(get_type_name(), {"Observed: ", tx.convert2string()}, UVM_HIGH)
           ap.write(tx);

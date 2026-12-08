@@ -3,7 +3,7 @@
  File Name                     : switch_ctrl_if.sv
  Module/class Name             : switch_ctrl_if
  Author                        : Vijay Bogati
- Description                   : Reset control and error pin observation interface used by tests, virtual sequences and the scoreboard
+ Description                   : Reset control and error pin observation interface used by tests, virtual sequences and the reference model
 ***************************************************************/
 `ifndef SWITCH_CTRL_IF_SV
 `define SWITCH_CTRL_IF_SV
@@ -14,6 +14,14 @@ interface switch_ctrl_if (input logic clk);
   logic error;
 
   initial rst_n = 1'b0;
+
+  // Observation: values sampled just before each rising edge, so a reader
+  // woken by this clocking event sees stable, race-free values (rst_n as it
+  // was going into the edge; error as it settled after the previous edge).
+  clocking mon_cb @(posedge clk);
+    default input #1step;
+    input rst_n, error;
+  endclocking
 
   // Synchronous reset pulse. The DUT releases reset 2 clocks after rst_n
   // rises (reset synchronizer); wait a few extra clocks before returning.

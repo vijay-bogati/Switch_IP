@@ -3,7 +3,7 @@
  File Name                     : switch_env.sv
  Module/class Name             : switch_env
  Author                        : Vijay Bogati
- Description                   : Switch IP environment: APB agent + RAL (adapter, explicit predictor), 2 source and 4 sink stream agents, scoreboard, coverage, virtual sequencer
+ Description                   : Switch IP environment: APB agent + RAL (adapter, explicit predictor), 2 source and 4 sink stream agents, reference model, scoreboard, coverage, expected-error catcher, virtual sequencer
 ***************************************************************/
 `ifndef SWITCH_ENV_SV
 `define SWITCH_ENV_SV
@@ -18,8 +18,10 @@ class switch_env extends uvm_env;
   switch_reg_block                     ral;
   apb_master_adapter                   adapter;
   uvm_reg_predictor #(apb_master_tx)   predictor;
+  switch_ref_model                     model;
   switch_scoreboard                    sb;
   switch_coverage                      cov;
+  switch_err_expect                    err_expect;
   switch_virtual_sequencer             vsqr;
 
   function new(string name = "switch_env", uvm_component parent = null);
@@ -53,10 +55,17 @@ class switch_env extends uvm_env;
     adapter   = apb_master_adapter::type_id::create("adapter");
     predictor = uvm_reg_predictor#(apb_master_tx)::type_id::create("predictor", this);
 
+    // The reference model feeds both checking and coverage, so it exists
+    // whenever either is enabled.
+    if (cfg.has_scoreboard || cfg.has_coverage)
+      model = switch_ref_model::type_id::create("model", this);
     if (cfg.has_scoreboard)
       sb = switch_scoreboard::type_id::create("sb", this);
     if (cfg.has_coverage)
       cov = switch_coverage::type_id::create("cov", this);
+
+    err_expect = switch_err_expect::type_id::create("err_expect");
+    uvm_report_cb::add(null, err_expect);
 
     vsqr = switch_virtual_sequencer::type_id::create("vsqr", this);
   endfunction
@@ -69,9 +78,16 @@ class switch_env extends uvm_env;
     predictor.adapter = adapter;
     apb_agt.ap.connect(predictor.bus_in);
 
-    if (cfg.has_scoreboard) begin
-      apb_agt.ap.connect(sb.apb_fifo.analysis_export);
-      foreach (src_agt[s])  src_agt[s].mon.beat_ap.connect(sb.src_fifo[s].analysis_export);
+    // monitors -> reference model -> scoreboard
+    if (model != null) begin
+      apb_agt.ap.connect(model.apb_fifo.analysis_export);
+      foreach (src_agt[s]) src_agt[s].mon.beat_ap.connect(model.src_fifo[s].analysis_export);
+      model.cov = cov;
+    end
+    if (sb != null) begin
+      model.exp_pkt_ap.connect(sb.exp_imp);
+      model.csr_ap.connect(sb.csr_imp);
+      model.edge_ap.connect(sb.edge_imp);
       foreach (dest_agt[d]) dest_agt[d].mon.pkt_ap.connect(sb.dest_fifo[d].analysis_export);
       sb.cov = cov;
     end
@@ -79,9 +95,14 @@ class switch_env extends uvm_env;
     vsqr.apb_sqr  = apb_agt.sqr;
     foreach (src_agt[s]) vsqr.src_sqr[s] = src_agt[s].sqr;
     vsqr.ral      = ral;
-    vsqr.sb       = sb;
-    vsqr.cfg      = cfg;
-    vsqr.ctrl_vif = cfg.ctrl_vif;
+    vsqr.cfg        = cfg;
+    vsqr.ctrl_vif   = cfg.ctrl_vif;
+    vsqr.err_expect = err_expect;
+  endfunction
+
+  // expected errors that a test declared but never saw
+  function void check_phase(uvm_phase phase);
+    err_expect.check_all("end of test");
   endfunction
 
 endclass : switch_env

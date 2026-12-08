@@ -3,7 +3,7 @@
  File Name                     : switch_sva.sv
  Module/class Name             : switch_sva
  Author                        : Vijay Bogati
- Description                   : DUT-level assertions and cover points bound into switch_ip_top: reset values, no interleave on dest3/dest4, 1-clock header latency, arbitration contention cover
+ Description                   : DUT-level assertions and cover points bound into switch_ip_top: reset values, no interleave on dest3/dest4, packet-level round-robin order, arbitration contention covers
 ***************************************************************/
 `ifndef SWITCH_SVA_SV
 `define SWITCH_SVA_SV
@@ -61,6 +61,36 @@ module switch_sva (
     // both sources waiting for the same shared destination
     SW_C_CONTENTION: cover property (@(posedge clk) disable iff (!rst_n)
                                      p1_valid && p1_dest[d] && p2_valid && p2_dest[d]);
+
+    //--------------------------------------------------------------
+    // Packet-level round-robin (spec 7.3): when both sources want the
+    // destination as a new packet starts, the source that did NOT send
+    // the previous packet wins; src1 wins the first one after reset.
+    //   busy     : a packet is in progress (first beat offered, last not
+    //              yet transferred) - the grant cannot change
+    //   last_s2  : the previous packet came from src2 (1 out of reset, so
+    //              src1 has priority)
+    //--------------------------------------------------------------
+    logic busy, last_s2;
+    always_ff @(posedge clk or negedge rst_n)
+      if (!rst_n) begin
+        busy    <= 1'b0;
+        last_s2 <= 1'b1;
+      end else if (d_valid[d] && d_ready[d] && d_last[d]) begin
+        busy    <= 1'b0;
+        last_s2 <= g2[d];
+      end else if (d_valid[d]) begin
+        busy    <= 1'b1;
+      end
+
+    wire start     = d_valid[d] && !busy;
+    wire contended = p1_valid && p1_dest[d] && p2_valid && p2_dest[d];
+
+    SW_RR_ORDER: assert property (@(posedge clk) disable iff (!rst_n)
+                                  (start && contended) |-> (last_s2 ? g1[d] : g2[d]))
+      else `uvm_error("SWITCH_SVA", $sformatf("SVA: dest%0d round-robin: src%0d won a contended start, previous packet was from src%0d",
+                                               d+1, g1[d] ? 1 : 2, last_s2 ? 2 : 1))
+    SW_C_RR_START:  cover property (@(posedge clk) disable iff (!rst_n) start && contended);
     SW_C_STALL:      cover property (@(posedge clk) disable iff (!rst_n) d_valid[d] && !d_ready[d]);
   end
 
