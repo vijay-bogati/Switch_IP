@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1344" height="1060" viewBox="0 0 1344 1060" font-family="DejaVu Sans, Inter, Helvetica, Arial, sans-serif">
+  <!-- Switch IP UVM testbench architecture. Source for tb_architecture.png
+       (render: cairosvg tb_architecture.svg -o tb_architecture.png) -->
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#C3C2B7"/>
+    </marker>
+    <marker id="arrb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2A78D6"/>
+    </marker>
+    <style>
+      .title { font-size: 25px; font-weight: 600; fill: #141413; }
+      .sub   { font-size: 19px; fill: #52514E; }
+      .grp   { font-size: 21px; font-weight: 700; fill: #141413; }
+      .name  { font-size: 21px; font-weight: 600; fill: #141413; }
+      .desc  { font-size: 18px; fill: #52514E; }
+      .iname { font-size: 21px; fill: #141413; }
+      .lbl   { font-size: 15px; fill: #52514E; }
+      .lblb  { font-size: 15px; fill: #2A78D6; }
+      .box   { fill: #EDEDEC; stroke: #C3C2B7; stroke-width: 2; }
+      .hbox  { fill: #FFFFFF; stroke: #C3C2B7; stroke-width: 2; }
+      .key   { fill: #D5DFE9; stroke: #2A78D6; stroke-width: 3; }
+      .wire  { fill: none; stroke: #C3C2B7; stroke-width: 2.5; }
+      .wireb { fill: none; stroke: #2A78D6; stroke-width: 2.5; }
+    </style>
+  </defs>
+
+  <rect width="1344" height="1060" fill="#FFFFFF"/>
+
+  <text class="title" x="42" y="50">Every DUT port has an agent; monitors feed a reference model and a scoreboard</text>
+  <text class="sub"   x="42" y="86">hvl_top runs the UVM test and env; hdl_top holds the DUT, interfaces and assertions</text>
+
+  <!-- ================= switch_env ================= -->
+  <rect x="42" y="113" width="1259" height="530" rx="14" fill="#EDEDEC" stroke="#C3C2B7" stroke-width="2"/>
+  <text class="grp" x="70" y="157">switch_env (hvl_top)</text>
+
+  <!-- row 1 -->
+  <rect class="box" x="70"  y="183" width="368" height="114" rx="12"/>
+  <text class="name" x="254" y="226" text-anchor="middle">Functional coverage</text>
+  <text class="desc" x="254" y="263" text-anchor="middle">Sampled from model decisions</text>
+
+  <rect class="box" x="467" y="183" width="382" height="114" rx="12"/>
+  <text class="name" x="658" y="226" text-anchor="middle">RAL model</text>
+  <text class="desc" x="658" y="263" text-anchor="middle">Front door: APB agent</text>
+
+  <rect class="box" x="877" y="183" width="396" height="114" rx="12"/>
+  <text class="name" x="1075" y="226" text-anchor="middle">Virtual sequencer</text>
+  <text class="desc" x="1075" y="263" text-anchor="middle">Runs APB + 2 source sequences</text>
+
+  <!-- vseq -> RAL -->
+  <path class="wire" d="M877,240 L851,240" marker-end="url(#arr)"/>
+
+  <!-- row 2: reference model + scoreboard -->
+  <rect class="key" x="70"  y="340" width="779" height="114" rx="12"/>
+  <text class="name" x="460" y="383" text-anchor="middle">Reference model</text>
+  <text class="desc" x="460" y="420" text-anchor="middle">Cycle-accurate CSRs, header checks, drops, ERR_STATUS, error pin</text>
+
+  <rect class="key" x="877" y="340" width="396" height="114" rx="12"/>
+  <text class="name" x="1075" y="383" text-anchor="middle">Scoreboard</text>
+  <text class="desc" x="1075" y="420" text-anchor="middle">Compares only: packets, reads, pin</text>
+
+  <!-- model -> scoreboard -->
+  <path class="wireb" d="M849,397 L875,397" marker-end="url(#arrb)"/>
+  <text class="lblb" x="863" y="326" text-anchor="middle">expected pkts, CSR, pin</text>
+
+  <!-- model -> coverage -->
+  <path class="wire" d="M254,340 L254,299" marker-end="url(#arr)"/>
+
+  <!-- row 3: agents -->
+  <rect class="box" x="70"  y="497" width="368" height="114" rx="12"/>
+  <text class="name" x="254" y="540" text-anchor="middle">APB agent</text>
+  <text class="desc" x="254" y="577" text-anchor="middle">Driver, monitor, coverage</text>
+
+  <rect class="box" x="467" y="497" width="382" height="114" rx="12"/>
+  <text class="name" x="658" y="540" text-anchor="middle">Source agents x2</text>
+  <text class="desc" x="658" y="577" text-anchor="middle">Packet driver, monitor</text>
+
+  <rect class="box" x="877" y="497" width="396" height="114" rx="12"/>
+  <text class="name" x="1075" y="540" text-anchor="middle">Sink agents x4</text>
+  <text class="desc" x="1075" y="577" text-anchor="middle">Random ready, monitor</text>
+
+  <!-- monitors -> model / scoreboard -->
+  <path class="wire" d="M254,497 L254,456" marker-end="url(#arr)"/>
+  <text class="lbl" x="264" y="482">APB transfers</text>
+  <path class="wire" d="M658,497 L658,456" marker-end="url(#arr)"/>
+  <text class="lbl" x="668" y="482">source beats</text>
+  <path class="wire" d="M1075,497 L1075,456" marker-end="url(#arr)"/>
+  <text class="lbl" x="1085" y="482">dest packets</text>
+
+  <!-- ================= hdl_top ================= -->
+  <rect x="42" y="685" width="1259" height="350" rx="14" fill="none" stroke="#C3C2B7" stroke-width="2" stroke-dasharray="8 6"/>
+  <text class="grp" x="70" y="729">hdl_top</text>
+
+  <rect class="hbox" x="70"  y="755" width="368" height="70" rx="10"/>
+  <text class="iname" x="254" y="798" text-anchor="middle">apb_if + apb_assertions</text>
+
+  <rect class="hbox" x="467" y="755" width="382" height="70" rx="10"/>
+  <text class="iname" x="658" y="798" text-anchor="middle">stream_if src1, src2</text>
+
+  <rect class="hbox" x="877" y="755" width="396" height="70" rx="10"/>
+  <text class="iname" x="1075" y="798" text-anchor="middle">stream_if dest1 to dest4</text>
+
+  <rect class="hbox" x="467" y="880" width="382" height="100" rx="10"/>
+  <text class="name" x="658" y="922" text-anchor="middle">switch_ip_top (DUT)</text>
+  <text class="desc" x="658" y="957" text-anchor="middle">switch_sva bound in</text>
+
+  <rect class="hbox" x="70" y="895" width="290" height="70" rx="10"/>
+  <text class="iname" x="215" y="938" text-anchor="middle">switch_ctrl_if</text>
+
+  <!-- agents -> interfaces -->
+  <path class="wire" d="M254,611 L254,753" marker-end="url(#arr)"/>
+  <path class="wire" d="M658,611 L658,753" marker-end="url(#arr)"/>
+  <path class="wire" d="M1075,611 L1075,753" marker-end="url(#arr)"/>
+
+  <!-- interfaces <-> DUT -->
+  <path class="wire" d="M658,825 L658,878" marker-end="url(#arr)"/>
+  <path class="wire" d="M420,825 L420,905 L465,905" marker-end="url(#arr)"/>
+  <path class="wire" d="M849,930 L1075,930 L1075,827" marker-end="url(#arr)"/>
+  <!-- DUT rst_n / error <-> ctrl_if -->
+  <path class="wire" d="M362,950 L465,950" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text class="lbl" x="413" y="938" text-anchor="middle">rst_n, error</text>
+
+  <!-- ctrl_if -> reference model (rst_n, error) -->
+  <path class="wireb" d="M70,930 L56,930 L56,420 L68,420" marker-end="url(#arrb)" stroke-dasharray="6 5"/>
+  <text class="lblb" transform="translate(34,664) rotate(-90)" text-anchor="middle">rst_n, error</text>
+</svg>
