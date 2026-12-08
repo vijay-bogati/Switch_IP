@@ -46,10 +46,10 @@ Verification is simulation-based and coverage-driven. It uses a UVM 1.1d testben
   - one APB master agent; the RAL model's front door goes through it via a `uvm_reg_adapter`, and an explicit predictor keeps the mirror
   - two stream source agents
   - four stream sink agents with random `ready`
-  - one scoreboard with functional coverage
+  - a cycle-accurate reference model (with functional coverage) feeding a separate scoreboard
   - a virtual sequencer
   - all tests run from one shared compiled build
-- **Checking:** every result is predicted, not just sampled. The scoreboard models the ingress logic, the CSRs and the error logic cycle by cycle. It checks every packet, every APB read and `pslverr`, and the `error` pin on every clock. SystemVerilog assertions check the protocol rules on every port.
+- **Checking:** every result is predicted, not just sampled. The reference model predicts the ingress logic, the CSRs and the error logic cycle by cycle, and the scoreboard compares. Together they check every packet, every APB read and `pslverr`, and the `error` pin on every clock. SystemVerilog assertions check the protocol rules on every port.
 - **Stimulus:** directed sequences for each scenario in spec 9.3, and packet kinds that build a packet failing exactly one chosen check under the live configuration. Constrained-random epochs also change the configuration while traffic runs.
 - **Closure:** functional covergroups, RTL code coverage and assertion coverage, merged over the regression. Exclusions are allowed only for items that are unreachable by design, each with a written reason.
 - **Failure policy:** a test passes only with zero `UVM_ERROR` and zero `UVM_FATAL`. Assertion failures and scoreboard mismatches are reported as `UVM_ERROR`.
@@ -69,13 +69,13 @@ Each requirement is checked automatically by the named checker and exercised by 
 | VR07 | F05 | Each check fails alone and in combination; only the first failure is recorded | Scoreboard + ERR\_STATUS model | packet\_len, pkt\_kind (TP-061 to TP-067) |
 | VR08 | F06 | A dropped packet is consumed to `last`, nothing reaches any destination, DROP\_CNT +1 | Scoreboard (unexpected packet, counters) | permission, pkt\_kind, random |
 | VR09 | F07 | Early `last`: short packet delivered with `last`. Late `last`: `payload_size` beats with `last` forced, extra beats discarded. LEN\_ERR in both cases. | Scoreboard | packet\_len (TP-062, TP-063) |
-| VR10 | F08 | src1 wins first after reset; strict alternation under contention; never interleaved | Scoreboard order + `SW_NO_INTERLEAVE` | arbitration, reset (TP-070 to TP-072, TP-131) |
+| VR10 | F08 | src1 wins first after reset; strict alternation under contention; never interleaved | `SW_RR_ORDER` + `SW_NO_INTERLEAVE` | arbitration, reset (TP-070 to TP-072, TP-131) |
 | VR11 | F09 | Independent destinations run concurrently at 1 beat per clock; header reaches the destination 1 clock after acceptance | Throughput check in the sequence + scoreboard | concurrency (TP-080) |
 | VR12 | F09 | Random back-pressure and valid gaps lose, duplicate or reorder nothing | Scoreboard + `stream_if` SVA | backpressure (TP-090) |
 | VR13 | F10 | `pready` = 1; `pslverr` = 1 and read data 0 on unmapped offsets; RO writes ignored without `pslverr`; `pstrb` masks byte lanes | Scoreboard CSR model + `apb_assertions` | csr\_access (TP-013 to TP-015) |
 | VR14 | F11 | Reset values; RW/RO/W1C behaviour; tied-0 bits; DROP\_CNT saturates per source | RAL sequences + scoreboard CSR model | reg\_hw\_reset, reg\_bit\_bash, csr\_access, drop\_cnt\_sat (TP-010 to TP-016, TP-140) |
 | VR15 | F12 | `error` = OR(ERR\_STATUS & ERR\_MASK) on every clock; set wins over clear; first-error ERR\_HDR capture; CFG\_OVERLAP after a range write | Scoreboard error-pin and CSR model | error\_pin, addr\_map (TP-100 to TP-104, TP-017) |
-| VR16 | F13 | Config changes mid-packet apply from the next header; SWITCH\_EN = 0 blocks new headers but lets the in-flight packet finish | Scoreboard (SWITCH\_EN check, decode) | dynamic\_cfg, switch\_en (TP-110, TP-111, TP-120, TP-121) |
+| VR16 | F13 | Config changes mid-packet apply from the next header; SWITCH\_EN = 0 blocks new headers but lets the in-flight packet finish | Reference model (SWITCH\_EN check, decode) + port checks in the sequence | dynamic\_cfg, switch\_en (TP-110, TP-111, TP-120, TP-121) |
 | VR17 | F14 | During reset `valid`, `ready` and `error` are 0; in-flight packets are discarded; CSRs return to reset values | `SW_RESET_QUIET` + scoreboard reset + CSR reads | reset (TP-130) |
 
 ## Stimulus strategy
@@ -102,9 +102,9 @@ The decode constraint follows the RTL: dest\_id is inside the target range and o
 
 ## Checking strategy
 
-Two independent checkers run in every test: a cycle-accurate scoreboard that predicts results, and assertions that check protocol rules. Either one failing fails the test.
+Two independent checkers run in every test: a cycle-accurate reference model and scoreboard that predict and compare results, and assertions that check protocol rules. Either one failing fails the test.
 
-**Scoreboard reference model.** All monitors sample just before clock edge E. The scoreboard then applies that edge in the hardware's order:
+**Reference model and scoreboard.** All monitors sample just before clock edge E and stamp their items with it. One clock later the reference model applies that edge in the hardware's order, and the scoreboard compares:
 
 1. APB reads and responses are compared against the model state before E.
 2. CFG\_OVERLAP is evaluated for a range write at E − 1.
@@ -120,13 +120,13 @@ Because the model is cycle-accurate, every CSR read is checked, including the vo
 | --- | --- |
 | `apb_assertions` | `penable` only with `psel`; SETUP is followed by ACCESS; control stable until completion; `pstrb` = 0 on reads; no X on control or response; no hang |
 | `stream_if` (6 ports) | `valid` held until `ready`; `data`/`last` stable while stalled; no X on `valid`/`ready`, or on `data` while `valid` is high |
-| `switch_sva` (bound in the DUT) | Outputs quiet during reset; at most one grant per destination; no interleaving on dest3/dest4 |
+| `switch_sva` (bound in the DUT) | Outputs quiet during reset; at most one grant per destination; no interleaving on dest3/dest4; packet-level round-robin order on dest3/dest4 |
 
-The RAL mirror is checked only for non-volatile registers (reset and bit-bash sequences). The scoreboard owns the volatile ones.
+The RAL mirror is checked only for non-volatile registers (reset and bit-bash sequences). The reference model owns the volatile ones.
 
 ## Coverage plan
 
-The goal is 100% on every metric below, merged over the regression with documented exclusions applied. Functional coverage is sampled from the scoreboard's decisions, so a bin counts only when the model agrees with the DUT.
+The goal is 100% on every metric below, merged over the regression with documented exclusions applied. Functional coverage is sampled from the reference model's decisions, so a bin counts only when the model agrees with the DUT.
 
 | Model | Contents | Features | Goal |
 | --- | --- | --- | --- |
@@ -224,7 +224,7 @@ The RTL is not yet signed off. The regression and every coverage goal are met (2
 | VR01–VR17 each covered by a passing test | Met |
 | DUT code coverage 100% | Met: statements 312/312, branches 217/217, conditions 32/32, expressions 66/66, FSM 6/6 states and 10/10 transitions |
 | Covergroups 100% | Met: 190 of 190 bins |
-| Assertions and cover properties | Met: 39 of 39 assertions passing with no failures; 24 of 24 covers hit |
+| Assertions and cover properties | Met: 41 of 41 assertions passing with no failures; 26 of 26 covers hit |
 | Exclusions reviewed | Pending review |
 | RTL bugs | 1 found (dest3/dest4 data changed while stalled) and fixed in `rtl/switch_rr_arb.v`; none open |
 | Spec interpretations A1–A8 agreed | Pending |

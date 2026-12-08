@@ -13,8 +13,8 @@ class switch_base_vseq extends uvm_sequence;
   `uvm_declare_p_sequencer(switch_virtual_sequencer)
 
   switch_reg_block       ral;
-  switch_scoreboard      sb;
   switch_env_config      cfg;
+  switch_err_expect      err_expect;
   virtual switch_ctrl_if vif;
 
   function new(string name = "switch_base_vseq");
@@ -23,7 +23,7 @@ class switch_base_vseq extends uvm_sequence;
 
   task pre_body();
     ral = p_sequencer.ral;
-    sb  = p_sequencer.sb;
+    err_expect = p_sequencer.err_expect;
     cfg = p_sequencer.cfg;
     vif = p_sequencer.ctrl_vif;
   endtask
@@ -175,19 +175,75 @@ class switch_base_vseq extends uvm_sequence;
     vif.wait_cycles(n);
   endtask
 
-  // wait until every expected packet has been delivered and both
-  // ingress models are idle
+  //----------------------------------------------------------------
+  // Port observation. Sequences watch the DUT ports, never the
+  // scoreboard, so they run unchanged with has_scoreboard = 0.
+  // Signals are read at the rising edge: the testbench drives them 1 ns
+  // after the edge and the DUT updates them in the NBA region.
+  //----------------------------------------------------------------
+  function bit src_busy(int s);
+    return cfg.src_cfg[s].vif.valid === 1'b1;
+  endfunction
+
+  function bit dest_busy(int d);
+    return cfg.dest_cfg[d].vif.valid === 1'b1;
+  endfunction
+
+  function string busy_ports();
+    string str;
+    foreach (cfg.src_cfg[s])  if (src_busy(s))  str = {str, $sformatf(" src%0d", s+1)};
+    foreach (cfg.dest_cfg[d]) if (dest_busy(d)) str = {str, $sformatf(" dest%0d", d+1)};
+    return str;
+  endfunction
+
+  // Wait until the switch has drained: no valid on any source or
+  // destination port for 4 consecutive clocks (more than the 1-clock header
+  // latency). Call it after the send() tasks have returned.
   task wait_idle(int unsigned timeout = 50000);
     int unsigned n = 0, quiet = 0;
     while (quiet < 4) begin
       @(posedge vif.clk);
-      quiet = sb.is_idle() ? quiet + 1 : 0;
+      quiet = (busy_ports() == "") ? quiet + 1 : 0;
       if (++n > timeout) begin
-        `uvm_error("WAIT_IDLE", $sformatf("timeout: %0d packet(s) still expected", sb.pending_pkts()))
+        `uvm_error("WAIT_IDLE", $sformatf("timeout after %0d clocks, still busy:%s", timeout, busy_ports()))
         return;
       end
     end
   endtask
+
+  // number of beats accepted on all source ports during the next n clocks
+  task count_src_xfers(int unsigned cycles, output int unsigned n);
+    n = 0;
+    repeat (cycles) begin
+      @(posedge vif.clk);
+      foreach (cfg.src_cfg[s])
+        if (cfg.src_cfg[s].vif.valid === 1'b1 && cfg.src_cfg[s].vif.ready === 1'b1) n++;
+    end
+  endtask
+
+  // wait (at most max_cycles) for the last beat of a packet on destination d
+  task wait_dest_last(int d, int unsigned max_cycles, output bit seen);
+    virtual stream_if dv = cfg.dest_cfg[d].vif;
+    seen = 0;
+    repeat (max_cycles) begin
+      @(posedge vif.clk);
+      if (dv.valid === 1'b1 && dv.ready === 1'b1 && dv.last === 1'b1) begin
+        seen = 1;
+        return;
+      end
+    end
+  endtask
+
+  //----------------------------------------------------------------
+  // Negative tests: declare the UVM_ERRORs a stimulus must produce
+  //----------------------------------------------------------------
+  function void expect_error(string id, int unsigned n = 1);
+    err_expect.expect_error(id, n);
+  endfunction
+
+  function void check_expected_errors(string where = "");
+    err_expect.check_all((where == "") ? get_name() : where);
+  endfunction
 
 endclass : switch_base_vseq
 

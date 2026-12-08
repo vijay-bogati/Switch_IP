@@ -43,6 +43,7 @@ class stream_tx extends uvm_sequence_item;
 
   // monitor-side view
   bit [31:0]        beats[$];        // all observed beats, header first
+  time              stamp;           // clock edge at which the last beat was accepted
 
   //--------------------------------------------------------------
   // Kind mode (use_kind = 1): the packet is built from 'kind' and the
@@ -154,5 +155,24 @@ class stream_tx extends uvm_sequence_item;
   endfunction
 
 endclass : stream_tx
+
+// stream_beat — single accepted beat published by the stream monitor with its sample time
+class stream_beat extends uvm_sequence_item;
+  `uvm_object_utils(stream_beat)
+
+  bit [31:0] data;
+  bit        last;
+  bit        first;
+  time       stamp;
+
+  function new(string name = "stream_beat");
+    super.new(name);
+  endfunction
+
+  function string convert2string();
+    return $sformatf("beat data=0x%08h last=%0b first=%0b @%0t", data, last, first, stamp);
+  endfunction
+
+endclass : stream_beat
 
 `endif

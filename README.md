@@ -68,7 +68,7 @@ routes and address ranges and drives `error`.
 | APB VIP | Master agent (driver, monitor, coverage), `uvm_reg_adapter`, APB4 protocol assertions |
 | Stream VIP | Source agent driving packets, sink agent with random `ready`, monitor, handshake assertions; packet kinds (`pkt_kind_e`) constrained against the live configuration |
 | RAL | All 19 CSRs; status and counters volatile; explicit predictor |
-| Scoreboard | Cycle-accurate reference model: every packet, every CSR read and `pslverr`, and the `error` pin on every clock |
+| Reference model + scoreboard | Cycle-accurate model predicts; a separate scoreboard compares every packet, every CSR read and `pslverr`, and the `error` pin on every clock |
 | Coverage | src × dest × outcome, payload sizes, error bits set/cleared/collision, arbitration order, configuration corners, APB |
 | Tests | 19 tests, 47 scenarios ([test plan CSV](dv/doc/switch_test_plan.csv)), 25-run regression |
 
@@ -79,7 +79,7 @@ Latest results ([`dv/results/`](dv/results/)):
 | Regression | 25 / 25 passed |
 | DUT code coverage | 100%: statements 312/312, branches 217/217, conditions 32/32, expressions 66/66, FSM 6/6 states and 10/10 transitions |
 | Functional coverage | 190 / 190 covergroup bins |
-| Assertions | 39 / 39 passing, no failures; 24 / 24 cover properties hit |
+| Assertions | 41 / 41 passing, no failures; 26 / 26 cover properties hit |
 
 Verification found one RTL bug (dest3/dest4 data changing while stalled); it is fixed. Remaining sign-off items and
 spec interpretations are listed in the [verification specification](dv/doc/switch_verification_spec.md).
@@ -109,7 +109,7 @@ Switch_IP
    ├─ vip/apb_vip/src/        APB master VIP
    ├─ vip/stream_vip/src/     packet stream VIP
    ├─ ral/                    register model
-   ├─ env/                    scoreboard, coverage, env, virtual sequencer
+   ├─ env/                    reference model, scoreboard, coverage, env, virtual sequencer
    ├─ seq/                    virtual sequences
    ├─ test/                   tests
    ├─ top/                    hdl_top, hvl_top, DUT assertions

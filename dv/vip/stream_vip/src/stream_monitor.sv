@@ -50,6 +50,7 @@ class stream_monitor extends uvm_monitor;
         if (cur == null) cur = stream_tx::type_id::create("pkt");
         cur.beats.push_back(b.data);
         if (b.last) begin
+          cur.stamp = b.stamp;
           `uvm_info(get_type_name(), $sformatf("port%0d: %s", cfg.port_id, cur.convert2string()), UVM_HIGH)
           pkt_ap.write(cur);
           cur = null;

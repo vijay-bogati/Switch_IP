@@ -21,7 +21,7 @@ The Switch IP is verified with a Questa UVM testbench (UVM 1.1d) built around a 
 
 ![Testbench architecture: env above, DUT and interfaces below](images/tb_architecture.png)
 
-The APB, source and sink agents drive or watch every DUT port through their interfaces. The APB, source and destination monitors feed the scoreboard through analysis FIFOs, and the scoreboard also reads the `error` pin and reset through `switch_ctrl_if`. Sequences reach the APB bus through the RAL model and the APB agent's sequencer.
+The APB, source and sink agents drive or watch every DUT port through their interfaces. The APB and source monitors feed the reference model through analysis FIFOs. The model publishes expected packets, APB response predictions and an end-of-edge prediction (including the `error` pin) to the scoreboard, which also receives the destination monitors' packets and compares. Reset and the `error` pin are read through `switch_ctrl_if`. Sequences reach the APB bus through the RAL model and the APB agent's sequencer.
 
 ## Directory structure
 
@@ -32,9 +32,9 @@ The RTL lives in `rtl/`, the specification in `spec/`, and the whole UVM environ
 | `rtl/` | `switch_ip_top.v`, `switch_ingress.v`, `switch_rr_arb.v`, `switch_csr.v`, `switch_rst_sync.v` |
 | `spec/` | `Switch IP Specification.pdf` |
 | `dv/vip/apb_vip/src/` | `apb_global_pkg`, `apb_if`, `apb_assertions`, `apb_master_tx`, `_agent_config`, `_sequencer`, `_driver`, `_monitor`, `_coverage`, `_agent`, `_adapter`, `_seqs`, `apb_master_pkg` |
-| `dv/vip/stream_vip/src/` | `stream_if`, `stream_tx`, `stream_beat`, `stream_agent_config`, `stream_sequencer`, `stream_src_driver`, `stream_sink_driver`, `stream_monitor`, `stream_agent`, `stream_seqs`, `stream_pkg` |
+| `dv/vip/stream_vip/src/` | `stream_if`, `stream_tx`, `stream_agent_config`, `stream_sequencer`, `stream_src_driver`, `stream_sink_driver`, `stream_monitor`, `stream_agent`, `stream_seqs`, `stream_pkg` |
 | `dv/ral/` | `switch_reg_block.sv` (register classes + block), `switch_ral_pkg.sv` |
-| `dv/env/` | `switch_ctrl_if`, `switch_env_types`, `switch_env_config`, `switch_coverage`, `switch_scoreboard`, `switch_virtual_sequencer`, `switch_env`, `switch_env_pkg` |
+| `dv/env/` | `switch_ctrl_if`, `switch_env_types`, `switch_env_config`, `switch_coverage`, `switch_err_expect`, `switch_ref_model`, `switch_scoreboard`, `switch_virtual_sequencer`, `switch_env`, `switch_env_pkg` |
 | `dv/seq/` | `switch_base_vseq`, `switch_reg_vseqs`, `switch_traffic_vseqs`, `switch_system_vseqs`, `switch_vseq_pkg` |
 | `dv/test/` | `switch_base_test`, `switch_tests` (test library), `switch_test_pkg` |
 | `dv/top/` | `hdl_top.sv`, `hvl_top.sv`, `switch_sva.sv` (DUT assertions, bound from `hdl_top`) |
@@ -88,36 +88,57 @@ The interface asserts the spec's handshake rule on every port: `valid` held, and
 | 0x048 | DROP\_CNT | `src1` \[15:0\], `src2` \[31:16\] (RO) | 0 | Volatile, saturates |
 | 0x04C | ID\_VERSION | `version` \[15:0\], `ip_id` \[31:16\] (RO) | 0x5357\_0100 |  |
 
-The hardware changes the volatile registers, so the RAL mirror never checks them. Instead the scoreboard models their exact value and checks every read of them. The built-in `uvm_reg_hw_reset_seq` and `uvm_reg_bit_bash_seq` run on the non-volatile registers. Byte-strobe behaviour is tested with raw APB writes, because RAL writes always use all 4 strobes.
+The hardware changes the volatile registers, so the RAL mirror never checks them. Instead the reference model predicts their exact value and the scoreboard checks every read of them. The built-in `uvm_reg_hw_reset_seq` and `uvm_reg_bit_bash_seq` run on the non-volatile registers. Byte-strobe behaviour is tested with raw APB writes, because RAL writes always use all 4 strobes.
 
-## Scoreboard and reference model
+## Reference model and scoreboard
 
-`switch_scoreboard` is a cycle-accurate model of the DUT's ingress logic, CSRs and error logic. On every clock it predicts packet routing, drops, truncation, CSR read data, `pslverr` and the `error` pin. Its inputs are analysis FIFOs from the APB monitor, the 2 source-beat monitors and the 4 destination-packet monitors.
+Prediction and checking are two components, so the model can be reused on its own (for example passively at SoC level) and each half stays small.
 
-All monitors sample just before clock edge E. At E + 1 ns the scoreboard drains every FIFO and applies the edge in this fixed order, the same order the hardware sees:
+```
+APB monitor ──────┐                     exp_pkt_ap ──► exp_imp  ┐
+src monitors (2) ─┴─► switch_ref_model ─ csr_ap ─────► csr_imp  ├─ switch_scoreboard
+   (beats)             (+ coverage)      edge_ap ────► edge_imp ┘        ▲
+                                                                        │
+dest monitors (4) ─── packets ──────────────────────────────► dest_fifo[4]
+```
 
-1. Check APB reads and `pslverr` against the model state *before* E.
-2. Evaluate CFG\_OVERLAP if a DESTn\_BASE/LIMIT register was written at E − 1.
-3. Run each accepted source beat through the ingress model (IDLE / FWD / DROP), using the configuration before E.
+**`switch_ref_model`** is a cycle-accurate model of the DUT's ingress logic, CSRs and error logic. Its inputs are analysis FIFOs from the APB monitor and the 2 source-beat monitors. It publishes:
+
+- `exp_pkt_ap`: a forwarded packet, when its header is accepted. The model keeps the handle and adds payload beats and the `complete` flag as the source packet proceeds.
+- `csr_ap`: the predicted `pslverr` and read data of every APB access, from the model state before the edge.
+- `edge_ap`: the end of clock edge P, published after everything else for P. It carries the predicted `error` pin, or tells the scoreboard that P was in reset.
+
+It also samples the functional coverage, so a bin counts only when the model has decided the outcome. It flags monitor traffic that contradicts the model (`SB_FRAMING`, `SB_TIME`) and any header accepted while CTRL.SWITCH\_EN = 0 (`SB_SWITCH_EN`).
+
+**Timing, with no delays.** Every monitor stamps its items with the clock edge at which it sampled them. Edge P is processed at the next clock event, when every monitor has written its items for P. Items already present for the current edge are left in the FIFOs. `rst_n` going into P and the `error` pin as it settled after P come from the clocking block `switch_ctrl_if.mon_cb`, so there is no `#1` and nothing depends on the timescale. Within edge P the model applies the hardware's order:
+
+1. Predict APB responses from the model state *before* P.
+2. Evaluate CFG\_OVERLAP if a DESTn\_BASE/LIMIT register was written at P − 1.
+3. Run each accepted source beat through the ingress model (IDLE / FWD / DROP), using the configuration before P. A forwarded header publishes an expected packet.
 4. Apply APB writes: configuration, byte strobes, and the W1C clear mask.
-5. Update ERR\_STATUS = (status & \~clear) | set, so a set wins over a clear in the same cycle. Capture ERR\_HDR for the first error per source.
-6. Compare destination packets that ended at E with the expected queue for that (destination, source).
-7. Compare the `error` pin after E with |(ERR\_STATUS & ERR\_MASK).
+5. Update ERR\_STATUS = (status & ~clear) | set, so a set wins over a clear in the same cycle. Capture ERR\_HDR for the first error per source.
+6. Publish the end-of-edge prediction.
 
-**What it checks:**
+**`switch_scoreboard`** holds no DUT model. On each end-of-edge prediction it compares every destination packet whose last beat was accepted at or before P, then the `error` pin. Because the expectation for a packet is published at least one clock before the packet can end at a destination, the compare never races the prediction.
+
+**What is checked:**
 
 - **Routing:** header checks in spec order, recording only the first failure. Expected packets are queued per destination and per source.
 - **Packets:** beat-for-beat equality and length. Early `last` truncates the packet at that beat; late `last` truncates it at `payload_size` beats with `last` forced. Packet order per source and destination is preserved, and a packet that is corrupted or interleaved fails the data compare.
 - **CSRs:** every APB read, including the volatile registers, and `pslverr` on every access. PKT\_CNT wraps and DROP\_CNT saturates.
 - **SWITCH\_EN:** no header may be accepted while CTRL.SWITCH\_EN = 0.
-- **Error pin:** checked every clock.
+- **Error pin:** checked after every clock edge, except an edge followed by an asynchronous reset before the pin could be observed.
 - **End of test:** no packets left undelivered.
 
-On reset the model returns to reset values and flushes its FIFOs; partial packets are discarded. Sequences use `is_idle()`, `pending_pkts()`, `order[]` and the collision counter for their own directed checks.
+On reset the model returns to reset values, the scoreboard drops its expected packets, and items sampled in reset are discarded. Partial packets are discarded by the monitors.
+
+`has_scoreboard` builds the scoreboard and `has_coverage` the covergroups; the model exists if either is set. Sequences never read the model or the scoreboard: they observe the DUT ports (`wait_idle`, `count_src_xfers`, `wait_dest_last`), so every test runs with either component switched off.
+
+**Negative tests.** `switch_err_expect` is a report catcher registered by the env. A sequence declares the errors its stimulus must cause with `expect_error(id, n)`. The catcher demotes exactly that many `UVM_ERROR`s with that ID to `UVM_INFO`, tagged `[EXPECTED]`. Any further ones stay errors. `check_expected_errors()` (and the env's `check_phase`) reports expected errors that never fired.
 
 ## Functional coverage and assertions
 
-The scoreboard samples the covergroups from its decisions, so a bin is hit only when the model agrees with what the DUT did. Assertions run on every port, and every failure is a `uvm_error`.
+The reference model samples the covergroups from its decisions (`cg_arb` is sampled by the scoreboard when a destination packet matches), so a bin is hit only when the model agrees with what the DUT did. Assertions run on every port, and every failure is a `uvm_error`.
 
 | Covergroup | Sampled when | Contents |
 | --- | --- | --- |
@@ -132,7 +153,7 @@ The scoreboard samples the covergroups from its decisions, so a bin is hit only 
 | --- | --- | --- |
 | `apb_assertions` | APB bus in `hdl_top` | 10 protocol assertions, 4 covers (write, read, slave error, back-to-back) |
 | `stream_if` (×6) | Every packet port | `valid` held until `ready`; `data`/`last` stable while stalled; no X |
-| `switch_sva` | `switch_ip_top` (`bind`) | Outputs quiet in reset; at most one grant per destination; no interleaving on dest3/dest4. Covers: contention on dest3/dest4, destination and source stalls, valid gaps inside a source packet, `error` rising, asynchronous reset. |
+| `switch_sva` | `switch_ip_top` (`bind`) | Outputs quiet in reset; at most one grant per destination; no interleaving on dest3/dest4; packet-level round-robin order on dest3/dest4 (`SW_RR_ORDER`: src1 first after reset, then the source that did not send the previous packet wins a contended start). Covers: contention on dest3/dest4, a contended packet start, destination and source stalls, valid gaps inside a source packet, `error` rising, asynchronous reset. |
 
 ## Test plan
 
@@ -189,7 +210,7 @@ The APB wait-state bin is an ignore bin for the same zero-wait-state reason.
 
 ## Regression and coverage results
 
-On the fixed RTL, the regression passes 25 of 25 runs with no UVM errors and no assertion failures. DUT code coverage is 100% on statements, branches, conditions and expressions, with every documented exclusion applied. All 190 covergroup bins, all 39 assertions and all 24 cover directives are hit. These results come from the final regression on 2026-11-22 (Questa 2021.2\_1, `dv/sim/regression.rpt`).
+On the fixed RTL, the regression passes 25 of 25 runs with no UVM errors and no assertion failures. DUT code coverage is 100% on statements, branches, conditions and expressions, with every documented exclusion applied. All 190 covergroup bins, all 41 assertions and all 26 cover directives are hit. These results come from the final regression on 2026-12-08 (Questa 2021.2\_1, `dv/sim/regression.rpt`).
 
 | Test | Seeds | Result |
 | --- | --- | --- |
@@ -221,8 +242,8 @@ On the fixed RTL, the regression passes 25 of 25 runs with no UVM errors and no 
 | DUT expressions | 66 | 66 | 100 |
 | DUT FSM states / transitions | 6 / 10 | 6 / 10 | 100 |
 | Covergroup bins (all 6 covergroups) | 190 | 190 | 100 |
-| Assertions passing, no failures | 39 | 39 | 100 |
-| Cover directives | 24 | 24 | 100 |
+| Assertions passing, no failures | 41 | 41 | 100 |
+| Cover directives | 26 | 26 | 100 |
 
 The HTML report is `dv/sim/cov_html/index.html`. Only the RTL is instrumented for code coverage, so the overall `vcover` total is also 100%.
 

@@ -1,9 +1,9 @@
 /***************************************************************
  Project name                  : Switch IP
  File Name                     : switch_env_types.sv
- Module/class Name             : switch_outcome_e, switch_exp_pkt
+ Module/class Name             : switch_outcome_e, ing_state_e, switch_exp_pkt, switch_csr_pred, switch_edge_pred
  Author                        : Vijay Bogati
- Description                   : Environment-wide constants, packet outcome enum and the expected-packet container used by the scoreboard
+ Description                   : Environment-wide constants, packet outcome enum and the transactions the reference model publishes to the scoreboard
 ***************************************************************/
 `ifndef SWITCH_ENV_TYPES_SV
 `define SWITCH_ENV_TYPES_SV
@@ -48,12 +48,53 @@ typedef enum int {
 
 typedef enum int { ING_IDLE, ING_FWD, ING_DROP } ing_state_e;
 
-// Expected packet at one destination
-class switch_exp_pkt;
+//------------------------------------------------------------------
+// Reference model -> scoreboard transactions
+//------------------------------------------------------------------
+
+// Expected packet at one destination. Published by the model when the
+// header is accepted; the model keeps the handle and appends payload beats
+// / sets 'complete' as the source packet proceeds (never after the matching
+// destination packet can have ended: the DUT has 1 clock of latency).
+class switch_exp_pkt extends uvm_object;
+  `uvm_object_utils(switch_exp_pkt)
   int        src;
   int        dest;
   bit [31:0] beats[$];
   bit        complete;
+  function new(string name = "switch_exp_pkt");
+    super.new(name);
+  endfunction
+  function string convert2string();
+    return $sformatf("exp src%0d->dest%0d hdr=0x%08h beats=%0d complete=%0b",
+                     src+1, dest+1, beats.size() ? beats[0] : 0, beats.size(), complete);
+  endfunction
+endclass
+
+// Predicted APB response for one observed access (model state before the edge)
+class switch_csr_pred extends uvm_object;
+  `uvm_object_utils(switch_csr_pred)
+  apb_master_tx obs;
+  bit           exp_err;
+  bit [31:0]    exp_rdata;
+  function new(string name = "switch_csr_pred");
+    super.new(name);
+  endfunction
+endclass
+
+// End of one clock edge: everything the model had to say about edge_t has
+// been published. Carries the predicted error pin after the edge.
+class switch_edge_pred extends uvm_object;
+  `uvm_object_utils(switch_edge_pred)
+  time       edge_t;
+  bit        in_reset;     // edge_t was inside reset: drop all expectations
+  bit        check_pin;    // no reset arrived before the pin could be observed
+  bit        exp_error;
+  bit [31:0] err_status;
+  bit [31:0] err_mask;
+  function new(string name = "switch_edge_pred");
+    super.new(name);
+  endfunction
 endclass
 
 `endif
